@@ -2085,11 +2085,11 @@ fn speed_value(text: &str) -> &str {
 
 /// One speed behind its own drawn arrow, the value right-aligned in `room` so the strip stays put
 /// while the figures change.
-fn speed_row(value: &str, up: bool, icon_px: i32, text_font: HFONT, light: bool, room: i32) -> Mask {
+fn speed_row(value: &str, up: bool, icon_px: i32, text_font: HFONT, light: bool, room: i32, line_h: i32) -> Mask {
     let icon = Mask { w: icon_px, h: icon_px, a: batteryhub::sysmon::arrow(up, icon_px) };
     let text = mask(value, text_font, light);
     let (gap, value_w) = (1, room.max(text.w));
-    let (w, h) = (icon.w + gap + value_w, icon.h.max(text.h));
+    let (w, h) = (icon.w + gap + value_w, icon.h.max(text.h).max(line_h));
     let mut a = vec![0u8; (w * h) as usize];
     for (m, x0) in [(&icon, 0), (&text, icon.w + gap + value_w - text.w)] {
         let y0 = (h - m.h) / 2;
@@ -2118,18 +2118,23 @@ where
 
 /// The network sensor's two speeds, each behind its own drawn arrow, upload above download, both
 /// centred as one block. Every part keeps a fixed place and width (room for the widest reading),
-/// so changing speeds never move the strip or its neighbours. `height` = the height of the other
-/// items in the compact style: the two lines are spaced out to fill it.
-fn speed_mask(reading: &str, text_font: HFONT, light: bool, height: Option<i32>) -> Mask {
+/// so changing speeds never move the strip or its neighbours. `lines` = (icon line, gap, level
+/// line) of the compact style: each speed is drawn on the line a device would put its icon and its
+/// level on, so the block starts and ends with the readings beside it.
+fn speed_mask(reading: &str, text_font: HFONT, light: bool, lines: Option<(i32, i32, i32)>) -> Mask {
     let (down, up) = speed_values(reading);
     // Room for three digits and the unit: half of the readings need no more.
     let room = mask("888M/s", text_font, light);
     let arrow = room.h.max(6);
+    // In the compact style the block stands on the same two lines as the devices beside it: one
+    // icon line over a level line, each row as tall as its line and its contents centred in it, so
+    // the two speeds start and end on the rows of the icons and the percentages (not above them,
+    // which is how a row sized by its own arrows read beside a glyph with air in its cell).
+    let (icon_h, gap, row_h) = lines.unwrap_or((arrow, 2, arrow));
     let (down, up) = (
-        speed_row(down, false, arrow, text_font, light, room.w),
-        speed_row(up, true, arrow, text_font, light, room.w),
+        speed_row(down, false, arrow, text_font, light, room.w, row_h),
+        speed_row(up, true, arrow, text_font, light, room.w, icon_h),
     );
-    let gap = height.map_or(2, |h| (h - up.h - down.h).max(2));
     stack_masks(&up, &down, gap)
 }
 
@@ -3039,21 +3044,23 @@ impl App {
                 // One device per widget: the two lines are the style's, not the neighbours'.
                 let compact = (vertical || self.compact) && !self.ring && !self.show_bar && !self.percent_off;
                 let font = if compact { text } else { speed_font };
-                let height = compact.then(|| {
+                let lines = compact.then(|| {
                     // The two lines it stands on in the compact style (see `render_row`): one icon
-                    // line over a level line, so it starts and ends with the devices beside it —
-                    // and never so short that its two speeds touch.
+                    // line over a level line, so it starts and ends with the devices beside it. The
+                    // line heights are the ones a device widget works out — any glyph of the icon
+                    // font is as tall as the next, and the level line is the level's own ink — so
+                    // this widget lands on the same rows as they do.
+                    let glyph_h = mask(&DeviceKind::Mouse.glyph().to_string(), icons, light).h;
                     let icon_h = items
                         .iter()
                         .filter_map(|it| it.dev.as_ref())
                         .map(|d| if self.dev_look(&d.key).icon.is_some() { px(24.0) } else { device_icon(d, icons, light).h })
-                        .fold(px(16.0), i32::max);
-                    let row_h = mask("88%", text, light).h;
-                    (icon_h + px(1.0) + row_h).max(2 * mask("888M/s", text, light).h + px(4.0))
+                        .fold(glyph_h.max(px(16.0)), i32::max);
+                    (icon_h, px(1.0), mask("88%", text, light).h)
                 });
                 // The arrows and the speed text share the icon colour, so "Icon colour" applies
                 // to both of them at once.
-                let mut piece = Piece::new(Some(i), speed_mask(&d.level_text, font, light, height), own, alpha, 0);
+                let mut piece = Piece::new(Some(i), speed_mask(&d.level_text, font, light, lines), own, alpha, 0);
                 piece.whole = true;
                 pieces.push(piece);
                 continue;
@@ -3333,10 +3340,13 @@ impl App {
 
     /// Space at both ends of a horizontal strip.
     fn row_padding(&self, strip: HWND) -> f32 {
-        // Explorer already supplies space on either side of a centered notification-area strip. The
-        // strips are one widget each, so this is the air between the devices on the taskbar: kept
-        // small, the widget takes as little of the taskbar as it can.
-        if self.use_tray_space && strip == self.strip { 4.0 } else { 5.0 }
+        // Explorer already supplies space on either side of a centered notification-area strip.
+        // Every device is a widget of its own, so this is the air between them on the taskbar: the
+        // compact strip keeps it to a couple of pixels so the group takes little of the taskbar.
+        if self.compact {
+            return 2.0;
+        }
+        if self.use_tray_space && strip == self.strip { 4.0 } else { 8.0 }
     }
 
     /// Whether the widget fits at client `left`, `top` of `bar`, or is waiting for a room check.
@@ -4140,7 +4150,10 @@ impl App {
             unsafe {
                 let _ = ScreenToClient(bar, &mut end);
             }
-            return Some(clear_of_devices(left, w, (from, to), (4.0 * s) as i32, lay, end.x));
+            // The compact strip is a group: it keeps only a sliver of air from the devices it
+            // stands beside, so the taskbar shows one band of readings, not three widgets.
+            let gap = if self.compact { 2.0 } else { 4.0 };
+            return Some(clear_of_devices(left, w, (from, to), (gap * s) as i32, lay, end.x));
         }
         Some(left)
     }
@@ -12951,9 +12964,24 @@ mod tests {
         (pieces, view)
     }
 
-    /// The rows of `view` that have ink between `from` and `to` (a column band).
-    fn ink_rows(view: &View, from: i32, to: i32) -> Vec<i32> {
-        (0..view.size.cy).filter(|&y| (from..=to).any(|x| (view.px[(y * view.size.cx + x) as usize] >> 24) > 40)).collect()
+    /// The bands of rows in the widget that have ink, top to bottom.
+    fn ink_bands(view: &View) -> Vec<(i32, i32)> {
+        let (w, h) = (view.size.cx, view.size.cy);
+        let on: Vec<bool> = (0..h).map(|y| (0..w).any(|x| (view.px[(y * w + x) as usize] >> 24) > 40)).collect();
+        let mut bands: Vec<(i32, i32)> = Vec::new();
+        let mut y = 0;
+        while y < h {
+            if on[y as usize] {
+                let top = y;
+                while y < h && on[y as usize] {
+                    y += 1;
+                }
+                bands.push((top, y - 1));
+            } else {
+                y += 1;
+            }
+        }
+        bands
     }
 
     fn network() -> DeviceStatus {
@@ -12962,32 +12990,29 @@ mod tests {
     }
 
     #[test]
-    fn network_widget_is_as_tall_as_a_device_widget() {
+    fn network_widget_sits_on_the_devices_two_lines() {
         let kb = DeviceStatus { key: "kb".into(), kind: DeviceKind::Keyboard, name: "Keyboard".into(), percent: 86, ..Default::default() };
-        let ms = DeviceStatus { key: "ms".into(), kind: DeviceKind::Mouse, name: "Mouse".into(), percent: 70, ..Default::default() };
         for s in [1.0, 1.5, 2.25] {
-            let (net, net_view) = widget(vec![network()], s);
-            let (dev, dev_view) = widget(vec![kb.clone(), ms.clone()], s);
-            // The icon line of a device widget (never shorter than the icon font), over its level.
-            let (icon_h, level_h) = (dev[0].m.h.max((16.0 * s).round() as i32), dev[1].m.h);
-            assert_eq!(net[0].m.h, icon_h + (s.round() as i32) + level_h, "scale {s}: the two lines");
-            // And it ends on the same row as the levels beside it.
-            let (net_rows, dev_rows) = (ink_rows(&net_view, 0, net_view.size.cx - 1), ink_rows(&dev_view, 0, dev_view.size.cx - 1));
-            assert!((net_rows[net_rows.len() - 1] - dev_rows[dev_rows.len() - 1]).abs() <= 2, "scale {s}: bottoms");
+            let (_, net_view) = widget(vec![network()], s);
+            let (_, dev_view) = widget(vec![kb.clone()], s);
+            let net = ink_bands(&net_view);
+            let dev = ink_bands(&dev_view);
+            assert_eq!(net.len(), 2, "scale {s}: two speeds, two lines: {net:?}");
+            assert_eq!(dev.len(), 2, "scale {s}: icon over level: {dev:?}");
+            assert!((net[0].0 - dev[0].0).abs() <= 2, "scale {s}: starts on the icon line: {net:?} vs {dev:?}");
+            assert!((net[1].1 - dev[1].1).abs() <= 2, "scale {s}: ends on the level line: {net:?} vs {dev:?}");
         }
     }
 
     #[test]
-    fn the_two_speeds_keep_a_gap_and_the_block_is_centred() {
-        let s = 2.0;
+    fn the_two_speeds_are_told_apart() {
+        let s = 2.25;
         let (pieces, view) = widget(vec![network()], s);
-        let block = ink_rows(&view, 0, view.size.cx - 1);
-        let gap = block.windows(2).filter(|w| w[1] - w[0] > 1).map(|w| w[1] - w[0] - 1).max().unwrap_or(0);
-        assert!(gap >= 5, "the speeds are apart: {gap}");
-        // Centred in the widget: as much room above the block as under it.
-        let (top, bottom) = (block[0], *block.last().unwrap());
-        assert!((top - (view.size.cy - 1 - bottom)).abs() <= 2, "{top} vs {}", view.size.cy - 1 - bottom);
         assert_eq!(pieces.len(), 1);
+        let bands = ink_bands(&view);
+        assert_eq!(bands.len(), 2);
+        let gap = bands[1].0 - bands[0].1 - 1;
+        assert!(gap >= (3.0 * s).round() as i32, "the two speeds keep clear of each other: {gap}");
     }
 
     #[test]
