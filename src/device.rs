@@ -390,6 +390,11 @@ pub struct PollContext {
     /// Container ids the Bluetooth fallback already reported.
     pub bt_containers: BTreeSet<String>,
     pub out: Vec<DeviceStatus>,
+    /// Set for a read the user asked for ("Refresh devices" / "Refresh battery levels"): drivers
+    /// ignore their own retry back-off, so a device that is sitting one out is read again at once
+    /// instead of only when the back-off runs out (an AULA keyboard on a 2.4 GHz receiver that
+    /// missed one answer could not be read from the menu for up to an hour).
+    pub force: bool,
 }
 
 impl PollContext {
@@ -796,7 +801,13 @@ pub fn poll_all_devices() -> Vec<DeviceStatus> {
 /// Queries every supported device. `rescan` = enumerate the HID devices again; otherwise the list
 /// from the last enumeration is reused (only the battery levels are read).
 pub fn poll_devices(rescan: bool) -> Vec<DeviceStatus> {
-    in_mta(|| poll_with(hid_collections(rescan)))
+    in_mta(|| poll_with(hid_collections(rescan), false))
+}
+
+/// Queries every supported device for a read the user asked for: every driver reads now, even one
+/// that had backed off after a silent answer (see `PollContext::force`).
+pub fn poll_devices_forced(rescan: bool) -> Vec<DeviceStatus> {
+    in_mta(|| poll_with(hid_collections(rescan), true))
 }
 
 /// Reads only the AirPods / Beats (their broadcasts): the quick read uses it so taking a bud out
@@ -835,8 +846,8 @@ fn in_mta(f: impl FnOnce() -> Vec<DeviceStatus>) -> Vec<DeviceStatus> {
     out
 }
 
-fn poll_with(colls: Vec<HidColl>) -> Vec<DeviceStatus> {
-    let mut ctx = PollContext { colls: poll_collections(colls, &ignored_devices(), |_| true), ..Default::default() };
+fn poll_with(colls: Vec<HidColl>, force: bool) -> Vec<DeviceStatus> {
+    let mut ctx = PollContext { colls: poll_collections(colls, &ignored_devices(), |_| true), force, ..Default::default() };
     // Vendor drivers first, generic fallbacks last (same order as the original chain).
     drivers::razer_blackshark_ps::poll(&mut ctx);
     drivers::kraken_v4::poll(&mut ctx);

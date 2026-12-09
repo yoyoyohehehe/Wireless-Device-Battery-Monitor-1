@@ -259,7 +259,9 @@ pub fn poll(ctx: &mut PollContext) {
             }
             continue;
         }
-        if with((vid, pid), |s| s.next_try.is_some_and(|t| Instant::now() < t)) {
+        // A read the user asked for ignores the back-off: otherwise a receiver that sits one out
+        // (up to an hour once it never answered) cannot be read from the menu at all.
+        if !ctx.force && with((vid, pid), |s| s.next_try.is_some_and(|t| Instant::now() < t)) {
             continue;
         }
         let found = colls.iter().find_map(|c| {

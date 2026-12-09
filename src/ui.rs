@@ -258,9 +258,12 @@ pub fn set_tooltip_theme(tip: HWND, dark: bool) {
 
 // ---- background polling ------------------------------------------------------------------------
 
-/// Runs a device poll on a worker thread and posts a result ticket.
-pub fn poll_async(hwnd: HWND, msg: u32, rescan: bool) {
-    crate::window_results::spawn(hwnd, msg, move || crate::device::poll_devices(rescan));
+/// Runs a device poll on a worker thread and posts a result ticket. `forced` = a read the user
+/// asked for, which the drivers do at once instead of sitting out their back-off.
+pub fn poll_async(hwnd: HWND, msg: u32, rescan: bool, forced: bool) {
+    crate::window_results::spawn(hwnd, msg, move || {
+        if forced { crate::device::poll_devices_forced(rescan) } else { crate::device::poll_devices(rescan) }
+    });
 }
 
 /// Runs a custom battery read on a worker thread and posts a result ticket.

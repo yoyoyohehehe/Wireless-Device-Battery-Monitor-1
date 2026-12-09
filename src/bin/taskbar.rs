@@ -6846,7 +6846,7 @@ impl App {
         let rescan = !self.scanned || self.devchange || self.forget;
         self.scanned = true;
         dbg_log(&format!("poll started (device change: {}, rescan: {rescan}, interval: {} min)", self.devchange, refresh_minutes()));
-        ui::poll_async(self.main, WM_POLL_DONE, rescan);
+        ui::poll_async(self.main, WM_POLL_DONE, rescan, self.manual);
     }
 
     /// True when the caller must not start a read now: a game is full screen (#1036), or it just
