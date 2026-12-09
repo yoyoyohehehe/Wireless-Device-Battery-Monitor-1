@@ -1905,6 +1905,11 @@ fn device_icon(d: &DeviceStatus, font: HFONT, light: bool) -> Mask {
         let thermometer = d.temp.is_some() && d.percent < 0;
         return cached_mask((0, false, format!("{:?} {thermometer} {n}", d.kind)), || Mask { w: n, h: n, a: batteryhub::sysmon::icon(d.kind, thermometer, n) });
     }
+    // The mouse glyph stands upright and is the tallest of the fonts' glyphs: on its side, and in
+    // the keyboard glyph's ink, the two icons beside each other read as one size.
+    if d.kind == DeviceKind::Mouse {
+        return mouse_icon(font, light);
+    }
     if d.kind != DeviceKind::Earbuds {
         return mask(&d.kind.glyph().to_string(), font, light);
     }
@@ -1925,6 +1930,45 @@ fn device_icon(d: &DeviceStatus, font: HFONT, light: bool) -> Mask {
         }
     }
     Mask { w: b.w, h: g.h, a }
+}
+
+/// The mouse glyph a quarter turn clockwise, its ink scaled to the keyboard glyph's ink: side by
+/// side the two icons read as one size, and the tall mouse no longer sets the strip's icon line.
+fn mouse_icon(font: HFONT, light: bool) -> Mask {
+    cached_mask((font.0 as isize, light, "mouse-on-its-side".into()), || {
+        let glyph = mask(&DeviceKind::Mouse.glyph().to_string(), font, light);
+        let (gx, gy, gw, gh) = ink_box(&glyph);
+        // A quarter turn: the glyph's rows become the turned picture's columns (its first row
+        // ends up on the right).
+        let (w, h) = (gh, gw);
+        let mut a = vec![0u8; (w * h) as usize];
+        for y in 0..gh {
+            for x in 0..gw {
+                a[(x * w + (gh - 1 - y)) as usize] = glyph.a[((gy + y) * glyph.w + gx + x) as usize];
+            }
+        }
+        let turned = Mask { w, h, a };
+        let (_, _, kw, kh) = ink_box(&mask(&DeviceKind::Keyboard.glyph().to_string(), font, light));
+        if kw < 4 || kh < 4 {
+            return turned;
+        }
+        // One pixel more than the keyboard's ink: its own is a thin outline where the keyboard's is
+        // filled, and at this size it would read as the smaller of the two.
+        let k = (kw as f32 / w as f32).min((kh + 1) as f32 / h as f32);
+        let scaled = if k >= 0.95 { turned } else { scale_mask(&turned, k) };
+        // The strip's icon line is as tall as the tallest glyph cell: the mouse keeps that height,
+        // its picture in the middle, so turning it does not shorten the strip around it.
+        if scaled.h >= glyph.h {
+            return scaled;
+        }
+        let top = (glyph.h - scaled.h) / 2;
+        let mut a = vec![0u8; (scaled.w * glyph.h) as usize];
+        for y in 0..scaled.h {
+            let at = ((top + y) * scaled.w) as usize;
+            a[at..at + scaled.w as usize].copy_from_slice(&scaled.a[(y * scaled.w) as usize..((y + 1) * scaled.w) as usize]);
+        }
+        Mask { w: scaled.w, h: glyph.h, a }
+    })
 }
 
 struct Piece {
@@ -1954,6 +1998,23 @@ type BudsLayer = (Mask, i32, i32, COLORREF, u32);
 fn lowest_bud(d: &DeviceStatus) -> Option<DeviceStatus> {
     let b = d.buds.filter(|b| d.kind == DeviceKind::Earbuds && b.left >= 0 && b.right >= 0)?;
     Some(DeviceStatus { percent: b.left.min(b.right), buds: None, ..d.clone() })
+}
+
+/// The box of the ink of `m`: (x, y, w, h) of the columns and rows that are not empty. An empty
+/// mask is (0, 0, 1, 1), so a caller never divides by zero.
+fn ink_box(m: &Mask) -> (i32, i32, i32, i32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (m.w, m.h, -1, -1);
+    for y in 0..m.h {
+        for x in 0..m.w {
+            if m.a[(y * m.w + x) as usize] > 60 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            }
+        }
+    }
+    if x1 < 0 {
+        return (0, 0, 1, 1);
+    }
+    (x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 }
 
 fn half_mask(m: &Mask, right: bool) -> Mask {
@@ -2975,11 +3036,20 @@ impl App {
                 // below. It is one picture of its own, so the compact style leaves it as it is;
                 // there the block is as tall as the other items' icon and level lines together.
                 // A vertical taskbar has the compact style's two lines everywhere, so it reuses it.
-                let compact = (vertical || self.compact) && !self.ring && !self.show_bar && !self.percent_off && items.len() > 1;
+                // One device per widget: the two lines are the style's, not the neighbours'.
+                let compact = (vertical || self.compact) && !self.ring && !self.show_bar && !self.percent_off;
                 let font = if compact { text } else { speed_font };
                 let height = compact.then(|| {
-                    let icon_h = mask(&DeviceKind::Mouse.glyph().to_string(), icons, light).h.max(8);
-                    icon_h + 1 + mask("88%", text, light).h
+                    // The two lines it stands on in the compact style (see `render_row`): one icon
+                    // line over a level line, so it starts and ends with the devices beside it —
+                    // and never so short that its two speeds touch.
+                    let icon_h = items
+                        .iter()
+                        .filter_map(|it| it.dev.as_ref())
+                        .map(|d| if self.dev_look(&d.key).icon.is_some() { px(24.0) } else { device_icon(d, icons, light).h })
+                        .fold(px(16.0), i32::max);
+                    let row_h = mask("88%", text, light).h;
+                    (icon_h + px(1.0) + row_h).max(2 * mask("888M/s", text, light).h + px(4.0))
                 });
                 // The arrows and the speed text share the icon colour, so "Icon colour" applies
                 // to both of them at once.
@@ -3263,8 +3333,10 @@ impl App {
 
     /// Space at both ends of a horizontal strip.
     fn row_padding(&self, strip: HWND) -> f32 {
-        // Explorer already supplies space on either side of a centered notification-area strip.
-        if self.use_tray_space && strip == self.strip { 4.0 } else { 8.0 }
+        // Explorer already supplies space on either side of a centered notification-area strip. The
+        // strips are one widget each, so this is the air between the devices on the taskbar: kept
+        // small, the widget takes as little of the taskbar as it can.
+        if self.use_tray_space && strip == self.strip { 4.0 } else { 5.0 }
     }
 
     /// Whether the widget fits at client `left`, `top` of `bar`, or is waiting for a room check.
@@ -3336,16 +3408,21 @@ impl App {
         // The padding comes and goes with the first item and the last one.
         let fmax = items.iter().map(|it| it.f).fold(0.0, f32::max);
         let pad = px(padding) as f32 * fmax;
-        let dev_gap = px(14.0) as f32;
         // Lay out: each item at its full width, taking only its share of it (the ones after it
         // follow at once), so a device appearing makes room before it pops in.
         let n = items.len();
         let compact = self.compact && !self.ring && !self.show_bar && !self.percent_off && pieces.iter().all(|p| p.whole || p.m.h * 2 + px(1.0) <= h);
+        // The compact strip is a row of small icons that read as one group: less air between them
+        // than between the full-height items of the other styles, so it takes less of the taskbar.
+        let dev_gap = px(if compact { 6.0 } else { 14.0 }) as f32;
         let mut xs = vec![0i32; pieces.len()];
         let mut ys = vec![None; pieces.len()];
         let mut ranges: Vec<(i32, i32)> = vec![(0, 0); n];
-        // Compact: icons and levels differ in height; every device gets the same two lines.
+        // Compact: icons and levels differ in height; every device gets the same two lines. The icon
+        // line is at least the icon font's own height, so the widget holding the network speeds (it
+        // has no icon of its own) is exactly as tall as the ones beside it.
         let (icon_h, row_h) = compact_lines(&pieces.iter().map(|p| (p.dev, if p.whole { 0 } else { p.m.h })).collect::<Vec<_>>());
+        let icon_h = if compact { icon_h.max(px(16.0)) } else { icon_h };
         let mut x = pad;
         let mut k = 0;
         for i in 0..n {
@@ -12857,5 +12934,75 @@ mod tests {
         assert!(!retain_asleep_on_disconnect(None, false, 10, 0, false, false));
         assert!(!retain_asleep_on_disconnect(None, false, 10, 24, true, false));
         assert!(!retain_asleep_on_disconnect(None, false, 10, 24, false, true));
+    }
+
+    /// One widget (the app draws one device per widget) in the compact style at `scale`.
+    fn widget(devices: Vec<DeviceStatus>, scale: f32) -> (Vec<Piece>, View) {
+        let mut app = App { compact: true, ..Default::default() };
+        let items: Vec<Item> = devices
+            .into_iter()
+            .enumerate()
+            .map(|(i, d)| Item { key: d.key.clone(), dev: Some(d), vis: Some(i), f: 1.0, p: 1.0 })
+            .collect();
+        let pieces = app.pieces(&items, scale, false);
+        let mut view = View::default();
+        let bar = (48.0 * scale).round() as i32;
+        app.render_row(Some(&mut view), &pieces, &items, bar, scale, 0.0, false, 8.0);
+        (pieces, view)
+    }
+
+    /// The rows of `view` that have ink between `from` and `to` (a column band).
+    fn ink_rows(view: &View, from: i32, to: i32) -> Vec<i32> {
+        (0..view.size.cy).filter(|&y| (from..=to).any(|x| (view.px[(y * view.size.cx + x) as usize] >> 24) > 40)).collect()
+    }
+
+    fn network() -> DeviceStatus {
+        DeviceStatus { key: "net".into(), kind: DeviceKind::Network, name: "Network".into(), percent: -1,
+            level_text: "\u{2193} 715B/s  \u{2191} 568B/s".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn network_widget_is_as_tall_as_a_device_widget() {
+        let kb = DeviceStatus { key: "kb".into(), kind: DeviceKind::Keyboard, name: "Keyboard".into(), percent: 86, ..Default::default() };
+        let ms = DeviceStatus { key: "ms".into(), kind: DeviceKind::Mouse, name: "Mouse".into(), percent: 70, ..Default::default() };
+        for s in [1.0, 1.5, 2.25] {
+            let (net, net_view) = widget(vec![network()], s);
+            let (dev, dev_view) = widget(vec![kb.clone(), ms.clone()], s);
+            // The icon line of a device widget (never shorter than the icon font), over its level.
+            let (icon_h, level_h) = (dev[0].m.h.max((16.0 * s).round() as i32), dev[1].m.h);
+            assert_eq!(net[0].m.h, icon_h + (s.round() as i32) + level_h, "scale {s}: the two lines");
+            // And it ends on the same row as the levels beside it.
+            let (net_rows, dev_rows) = (ink_rows(&net_view, 0, net_view.size.cx - 1), ink_rows(&dev_view, 0, dev_view.size.cx - 1));
+            assert!((net_rows[net_rows.len() - 1] - dev_rows[dev_rows.len() - 1]).abs() <= 2, "scale {s}: bottoms");
+        }
+    }
+
+    #[test]
+    fn the_two_speeds_keep_a_gap_and_the_block_is_centred() {
+        let s = 2.0;
+        let (pieces, view) = widget(vec![network()], s);
+        let block = ink_rows(&view, 0, view.size.cx - 1);
+        let gap = block.windows(2).filter(|w| w[1] - w[0] > 1).map(|w| w[1] - w[0] - 1).max().unwrap_or(0);
+        assert!(gap >= 5, "the speeds are apart: {gap}");
+        // Centred in the widget: as much room above the block as under it.
+        let (top, bottom) = (block[0], *block.last().unwrap());
+        assert!((top - (view.size.cy - 1 - bottom)).abs() <= 2, "{top} vs {}", view.size.cy - 1 - bottom);
+        assert_eq!(pieces.len(), 1);
+    }
+
+    #[test]
+    fn mouse_icon_lies_on_its_side_and_matches_the_keyboard() {
+        let mut app = App::default();
+        app.ensure_fonts();
+        let f = app.fonts.as_ref().unwrap();
+        let mouse = mouse_icon(f.icons, true);
+        let kbd = mask(&DeviceKind::Keyboard.glyph().to_string(), f.icons, true);
+        let (_, _, mw, mh) = ink_box(&mouse);
+        let (_, _, kw, kh) = ink_box(&kbd);
+        assert!(mw > mh, "it lies on its side: {mw}x{mh}");
+        assert!(mh >= kh && mh <= kh + 2, "the two icons are the same size: {mh} vs {kh}");
+        assert!(mw <= kw + 2 && mw + 2 >= kw, "and about as wide: {mw} vs {kw}");
+        // The strip's icon line is unchanged by the turn: the glyph cell is still the tallest.
+        assert_eq!(mouse.h, mask(&DeviceKind::Mouse.glyph().to_string(), f.icons, true).h);
     }
 }
