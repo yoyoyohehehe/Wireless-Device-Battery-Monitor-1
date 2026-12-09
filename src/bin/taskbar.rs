@@ -1624,13 +1624,20 @@ fn stack_masks(top: &Mask, bottom: &Mask, gap: i32) -> Mask {
 fn scale_mask(m: &Mask, k: f32) -> Mask {
     let w = ((m.w as f32 * k).round() as i32).max(1);
     let h = ((m.h as f32 * k).round() as i32).max(1);
+    resize_mask(m, w, h)
+}
+
+/// Bilinear resizing of a mask to `w` by `h` (each axis on its own).
+fn resize_mask(m: &Mask, w: i32, h: i32) -> Mask {
+    let (w, h) = (w.max(1), h.max(1));
+    let (kx, ky) = (w as f32 / m.w as f32, h as f32 / m.h as f32);
     let at = |x: i32, y: i32| if x < 0 || y < 0 || x >= m.w || y >= m.h { 0.0 } else { m.a[(y * m.w + x) as usize] as f32 };
     let mut a = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
-        let sy = (y as f32 + 0.5) / k - 0.5;
+        let sy = (y as f32 + 0.5) / ky - 0.5;
         let (y0, fy) = (sy.floor() as i32, sy - sy.floor());
         for x in 0..w {
-            let sx = (x as f32 + 0.5) / k - 0.5;
+            let sx = (x as f32 + 0.5) / kx - 0.5;
             let (x0, fx) = (sx.floor() as i32, sx - sx.floor());
             let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx;
             let bottom = at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx;
@@ -1952,10 +1959,9 @@ fn mouse_icon(font: HFONT, light: bool) -> Mask {
         if kw < 4 || kh < 4 {
             return turned;
         }
-        // One pixel more than the keyboard's ink: its own is a thin outline where the keyboard's is
-        // filled, and at this size it would read as the smaller of the two.
-        let k = (kw as f32 / w as f32).min((kh + 1) as f32 / h as f32);
-        let scaled = if k >= 0.95 { turned } else { scale_mask(&turned, k) };
+        // Exactly the keyboard's ink box, stretched to it: side by side the two read as one size,
+        // and a mouse that comes out a few pixels narrower no longer looks the smaller of the two.
+        let scaled = resize_mask(&turned, kw, kh);
         // The strip's icon line is as tall as the tallest glyph cell: the mouse keeps that height,
         // its picture in the middle, so turning it does not shorten the strip around it.
         if scaled.h >= glyph.h {
@@ -2415,6 +2421,8 @@ struct Fonts {
     text: HFONT,
     /// The network speeds: the strip's text a little smaller, so the block stays in proportion.
     speed: HFONT,
+    /// A reading in the compact style, sized so it is about as wide as the icon above it.
+    level: HFONT,
     badge: HFONT,
     caption: HFONT,
     badge_icon: HFONT,
@@ -2430,7 +2438,7 @@ impl Fonts {
         let size = if text_size == 0 { TEXT_SIZE_DEFAULT } else { text_size };
         let weight = if text_bold { 700 } else { 400 };
         let fallback_px = px(size.saturating_sub(1).max(8) as f32);
-        Fonts {
+        let mut fonts = Fonts {
             scale: s,
             text_size,
             text_bold,
@@ -2438,6 +2446,7 @@ impl Fonts {
             bolt: make_font(px(11.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
             text: make_font(px(size as f32), weight, "Segoe UI Variable Text", "Segoe UI", fallback_px),
             speed: make_font(px(size as f32 * 0.8), weight, "Segoe UI Variable Text", "Segoe UI", px(size as f32 * 0.8)),
+            level: make_font(px(size as f32), weight, "Segoe UI Variable Text", "Segoe UI", fallback_px),
             badge: make_font(px(9.0), 600, "Segoe UI Variable Text", "Segoe UI", px(8.0)),
             caption: make_font(px(8.0), 700, "Segoe UI Variable Small", "Segoe UI", px(8.0)),
             badge_icon: make_font(px(10.0), 400, "Segoe Fluent Icons", "Segoe MDL2 Assets", 0),
@@ -2445,6 +2454,32 @@ impl Fonts {
             card_name: make_font(px(15.0), 600, "Segoe UI Variable Text", "Segoe UI", 0),
             card_big: make_font(px(30.0), 600, "Segoe UI Variable Display", "Segoe UI", 0),
             card_small: make_font(px(12.0), 400, "Segoe UI Variable Text", "Segoe UI", 0),
+        };
+        fonts.fit_level();
+        fonts
+    }
+
+    /// Sizes the compact style's reading font so that "88%" is about as wide as a device's glyph:
+    /// the reading sits under its icon there, and at the strip's own text size it was nearly twice
+    /// as wide as the picture above it. Measured rather than guessed — the glyphs grow with the DPI
+    /// while a larger text size moves only the numbers.
+    fn fit_level(&mut self) {
+        let (_, _, gw, _) = ink_box(&mask(&DeviceKind::Keyboard.glyph().to_string(), self.icons, false));
+        let (_, _, rw, _) = ink_box(&mask("88%", self.text, false));
+        if gw < 4 || rw < 4 {
+            return;
+        }
+        let k = (gw as f32 / rw as f32).clamp(0.6, 1.0);
+        if k > 0.97 {
+            return;
+        }
+        let px = |v: f32| (v * self.scale).round() as i32;
+        let size = if self.text_size == 0 { TEXT_SIZE_DEFAULT } else { self.text_size };
+        let weight = if self.text_bold { 700 } else { 400 };
+        let old = self.level;
+        self.level = make_font(px(size as f32 * k), weight, "Segoe UI Variable Text", "Segoe UI", px(size as f32 * k));
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(old.0));
         }
     }
 }
@@ -2452,7 +2487,7 @@ impl Fonts {
 impl Drop for Fonts {
     fn drop(&mut self) {
         forget_masks();
-        for f in [self.icons, self.bolt, self.text, self.speed, self.badge, self.caption, self.badge_icon, self.card_icon, self.card_name, self.card_big, self.card_small] {
+        for f in [self.icons, self.bolt, self.text, self.speed, self.level, self.badge, self.caption, self.badge_icon, self.card_icon, self.card_name, self.card_big, self.card_small] {
             unsafe {
                 let _ = DeleteObject(HGDIOBJ(f.0));
             }
@@ -2789,6 +2824,22 @@ impl App {
         self.fonts_more.iter().find(|f| f.scale == s).map(all).unwrap_or_default()
     }
 
+    /// The compact style's reading font for DPI scale `s` (kept per scale).
+    fn level_font(&mut self, s: f32) -> HFONT {
+        if s == self.scale() {
+            self.ensure_fonts();
+            return self.fonts.as_ref().map(|f| f.level).unwrap_or_default();
+        }
+        self.fonts_more.retain(|f| f.text_size == self.text_size && f.text_bold == self.text_bold);
+        if !self.fonts_more.iter().any(|f| f.scale == s) {
+            if self.fonts_more.len() >= 4 {
+                self.fonts_more.remove(0);
+            }
+            self.fonts_more.push(Fonts::new(s, self.text_size, self.text_bold));
+        }
+        self.fonts_more.iter().find(|f| f.scale == s).map(|f| f.level).unwrap_or_default()
+    }
+
     /// Icon font of the ring style for DPI scale `s` (kept per scale).
     fn ring_font(&mut self, s: f32) -> HFONT {
         if let Some(&(_, f)) = self.ring_fonts.iter().find(|(k, _)| *k == s) {
@@ -2964,6 +3015,14 @@ impl App {
         let fg = if light { rgb(0, 0, 0) } else { rgb(255, 255, 255) };
         let red = ui::low_color(light);
         let (icons, bolt, text, badge_icon_font, caption_font, speed_font) = self.strip_fonts(s);
+        // The compact style sets each reading under its own icon: there it is drawn in the smaller
+        // font that makes it about as wide as the icon, so the two read as one group and the widget
+        // keeps its width down. Every other style keeps the strip's own text.
+        let text = if self.compact && !vertical && !self.ring && !self.show_bar && !self.percent_off {
+            self.level_font(s)
+        } else {
+            text
+        };
         // Two devices of one kind look alike: each gets a few letters of its name (#1026). Not in the
         // ring style, where there is no room inside the ring, nor on a vertical taskbar.
         let captions = if self.captions_off || self.ring || vertical { HashMap::new() } else { item_captions(items) };
@@ -7201,8 +7260,13 @@ impl App {
             }
             false
         });
-        let new: Vec<String> = connected.iter().filter(|s| !self.saved_order.contains(&s.key)).map(|s| s.key.clone()).collect();
-        if !new.is_empty() {
+        let mut new: Vec<String> = connected.iter().filter(|s| !self.saved_order.contains(&s.key)).map(|s| s.key.clone()).collect();
+        // A place must not depend on the order the drivers happened to answer in: two devices
+        // placed at once kept swapping ends from one start to the next, because the poll order is
+        // not the same twice. And with "Lock device positions" on, nothing is re-placed at all.
+        new.sort();
+        let locked = settings::ORDER_LOCKED.load(std::sync::atomic::Ordering::Relaxed);
+        if !new.is_empty() && !locked {
             self.saved_order = settings::with_new_first(&self.saved_order, &new);
             settings::set_order(SETTINGS_KEY, &self.saved_order);
             dbg_log(&format!("new devices placed first: {new:?}"));
@@ -13016,6 +13080,18 @@ mod tests {
     }
 
     #[test]
+    fn a_reading_is_about_as_wide_as_its_icon() {
+        let kb = DeviceStatus { key: "kb".into(), kind: DeviceKind::Keyboard, name: "Keyboard".into(), percent: 86, ..Default::default() };
+        for s in [1.0, 1.5, 2.25] {
+            let (pieces, _) = widget(vec![kb.clone()], s);
+            let icon_w = ink_box(&pieces[0].m).2;
+            let reading_w = ink_box(&pieces[1].m).2;
+            assert!((reading_w - icon_w).abs() <= (2.0 * s).round() as i32, "scale {s}: {reading_w} vs {icon_w}");
+            assert!(reading_w <= icon_w + (2.0 * s).round() as i32, "scale {s}: it does not tower over the icon");
+        }
+    }
+
+    #[test]
     fn mouse_icon_lies_on_its_side_and_matches_the_keyboard() {
         let mut app = App::default();
         app.ensure_fonts();
@@ -13025,8 +13101,7 @@ mod tests {
         let (_, _, mw, mh) = ink_box(&mouse);
         let (_, _, kw, kh) = ink_box(&kbd);
         assert!(mw > mh, "it lies on its side: {mw}x{mh}");
-        assert!(mh >= kh && mh <= kh + 2, "the two icons are the same size: {mh} vs {kh}");
-        assert!(mw <= kw + 2 && mw + 2 >= kw, "and about as wide: {mw} vs {kw}");
+        assert_eq!((mw, mh), (kw, kh), "the two icons are the same size: {mw}x{mh} vs {kw}x{kh}");
         // The strip's icon line is unchanged by the turn: the glyph cell is still the tallest.
         assert_eq!(mouse.h, mask(&DeviceKind::Mouse.glyph().to_string(), f.icons, true).h);
     }
