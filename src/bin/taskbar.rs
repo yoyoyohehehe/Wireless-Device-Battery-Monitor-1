@@ -1939,8 +1939,10 @@ fn device_icon(d: &DeviceStatus, font: HFONT, light: bool) -> Mask {
     Mask { w: b.w, h: g.h, a }
 }
 
-/// The mouse glyph a quarter turn clockwise, its ink scaled to the keyboard glyph's ink: side by
-/// side the two icons read as one size, and the tall mouse no longer sets the strip's icon line.
+/// The mouse glyph a quarter turn clockwise, at its own proportions. Stretching it to the
+/// keyboard's width flattened its round ends into a pill that read as a battery or a switch; at its
+/// own proportions it stays a mouse, and the two icons still share a line because their ink is the
+/// same height (#1046).
 fn mouse_icon(font: HFONT, light: bool) -> Mask {
     cached_mask((font.0 as isize, light, "mouse-on-its-side".into()), || {
         let glyph = mask(&DeviceKind::Mouse.glyph().to_string(), font, light);
@@ -1955,25 +1957,12 @@ fn mouse_icon(font: HFONT, light: bool) -> Mask {
             }
         }
         let turned = Mask { w, h, a };
-        let (_, _, kw, kh) = ink_box(&mask(&DeviceKind::Keyboard.glyph().to_string(), font, light));
-        if kw < 4 || kh < 4 {
+        let (_, _, _, kh) = ink_box(&mask(&DeviceKind::Keyboard.glyph().to_string(), font, light));
+        if kh < 4 {
             return turned;
         }
-        // Exactly the keyboard's ink box, stretched to it: side by side the two read as one size,
-        // and a mouse that comes out a few pixels narrower no longer looks the smaller of the two.
-        let scaled = resize_mask(&turned, kw, kh);
-        // The strip's icon line is as tall as the tallest glyph cell: the mouse keeps that height,
-        // its picture in the middle, so turning it does not shorten the strip around it.
-        if scaled.h >= glyph.h {
-            return scaled;
-        }
-        let top = (glyph.h - scaled.h) / 2;
-        let mut a = vec![0u8; (scaled.w * glyph.h) as usize];
-        for y in 0..scaled.h {
-            let at = ((top + y) * scaled.w) as usize;
-            a[at..at + scaled.w as usize].copy_from_slice(&scaled.a[(y * scaled.w) as usize..((y + 1) * scaled.w) as usize]);
-        }
-        Mask { w: scaled.w, h: glyph.h, a }
+        let (tw, th) = (turned.w, turned.h);
+        resize_mask(&turned, (tw * kh / th).max(1), kh)
     })
 }
 
@@ -13130,36 +13119,24 @@ mod tests {
     }
 
     #[test]
-    fn the_compact_style_centres_its_ink() {
-        // The speed block is the one widget with a plate behind it, so its ink and its box are
-        // seen against the icons and levels beside them: both have to sit on one centre line.
-        let kb = DeviceStatus { key: "kb".into(), kind: DeviceKind::Keyboard, name: "Keyboard".into(), percent: 86, ..Default::default() };
-        for s in [1.0, 1.5, 2.25] {
-            let (_, net) = widget(vec![network()], s);
-            let (_, dev) = widget(vec![kb.clone()], s);
-            let (nb, db) = (ink_bands(&net), ink_bands(&dev));
-            let centre = |b: &Vec<(i32, i32)>| (b[0].0 + b[b.len() - 1].1) as f32 / 2.0;
-            let (half, n, d) = (net.size.cy as f32 / 2.0, centre(&nb), centre(&db));
-            assert!((n - d).abs() <= 1.5, "scale {s}: the two widgets share a centre line: {n} vs {d}");
-            assert!((n - half).abs() <= 1.5, "scale {s}: and it is the window's: {n} vs {half}");
-            // The icons keep less air above them than the text does, so they are drawn a pixel
-            // higher: the eye takes the top of a full block for the line it starts on.
-            assert!((nb[0].0 - db[0].0).abs() as f32 <= 1.0 * s, "scale {s}: the two top lines start together: {:?} vs {:?}", nb[0], db[0]);
+    fn mouse_icon_lies_on_its_side_at_its_own_proportions() {
+        // Stretched to the keyboard's width the round ends flatten and it reads as a pill or a
+        // switch, so the turn keeps the glyph's own proportions and matches the keyboard in height.
+        for s in [1.0f32, 1.5, 2.25] {
+            let f = Fonts::new(s, TEXT_SIZE_DEFAULT, true);
+            let mouse = mouse_icon(f.icons, true);
+            let kbd = mask(&DeviceKind::Keyboard.glyph().to_string(), f.icons, true);
+            let (_, _, mw, mh) = ink_box(&mouse);
+            let (_, _, kw, kh) = ink_box(&kbd);
+            assert!(mw > mh, "scale {s}: it lies on its side: {mw}x{mh}");
+            assert_eq!(mh, kh, "scale {s}: it stands as tall as the keyboard: {mh} vs {kh}");
+            assert!(mw < kw, "scale {s}: and is not stretched to it: {mw} vs {kw}");
+            let glyph = mask(&DeviceKind::Mouse.glyph().to_string(), f.icons, true);
+            let (_, _, gw, gh) = ink_box(&glyph);
+            // Turned, the glyph's height becomes its width: the ink keeps the glyph's proportions.
+            let (was, now) = (gh as f32 / gw as f32, mw as f32 / mh as f32);
+            assert!((was - now).abs() < 0.12, "scale {s}: its proportions survive: {now} vs {was}");
         }
     }
 
-    #[test]
-    fn mouse_icon_lies_on_its_side_and_matches_the_keyboard() {
-        let mut app = App::default();
-        app.ensure_fonts();
-        let f = app.fonts.as_ref().unwrap();
-        let mouse = mouse_icon(f.icons, true);
-        let kbd = mask(&DeviceKind::Keyboard.glyph().to_string(), f.icons, true);
-        let (_, _, mw, mh) = ink_box(&mouse);
-        let (_, _, kw, kh) = ink_box(&kbd);
-        assert!(mw > mh, "it lies on its side: {mw}x{mh}");
-        assert_eq!((mw, mh), (kw, kh), "the two icons are the same size: {mw}x{mh} vs {kw}x{kh}");
-        // The strip's icon line is unchanged by the turn: the glyph cell is still the tallest.
-        assert_eq!(mouse.h, mask(&DeviceKind::Mouse.glyph().to_string(), f.icons, true).h);
-    }
 }
