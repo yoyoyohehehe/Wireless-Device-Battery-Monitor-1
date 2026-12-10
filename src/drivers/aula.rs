@@ -63,7 +63,10 @@ const BACKOFF_AFTER: Duration = Duration::from_secs(5 * 60);
 const FIRST_BACKOFF: Duration = Duration::from_secs(5 * 60);
 const MAX_BACKOFF: Duration = Duration::from_secs(60 * 60);
 const ASLEEP_QUERY_EVERY: Duration = Duration::from_secs(60);
-const USER_AWAY: Duration = Duration::from_secs(30);
+/// How long after the last input the keyboard is left alone. The gate exists to let the keyboard
+/// sleep instead of being woken by every poll, and it costs no requests while it is open: a short
+/// one only dimmed the strip while its owner was still reading the screen (#1045).
+const USER_AWAY: Duration = Duration::from_secs(5 * 60);
 
 /// Time since the last keyboard or mouse input; zero when Windows doesn't say.
 pub(super) fn idle() -> Duration {
@@ -333,6 +336,21 @@ mod tests {
         let shown = left_alone(away, Some(&last), false).unwrap().unwrap();
         assert_eq!((shown.percent, shown.asleep), (60, true));
         assert!(left_alone(away, Some(&last), true).unwrap().is_none()); // already silent
+    }
+
+    #[test]
+    fn a_reading_minutes_beside_the_screen_is_still_asked() {
+        // The gate dims the level, so it must stay well past the time someone spends reading a page
+        // without touching anything: a minute of it used to grey the strip every time.
+        let last = DeviceStatus { percent: 60, ..Default::default() };
+        for idle in [1, 60, 4 * 60] {
+            assert!(
+                left_alone(Duration::from_secs(idle), Some(&last), false).is_none(),
+                "{idle} s without input still gets the keyboard asked"
+            );
+        }
+        assert!(left_alone(USER_AWAY, Some(&last), false).is_some());
+        assert!(USER_AWAY >= Duration::from_secs(5 * 60));
     }
 
     #[test]

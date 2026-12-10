@@ -112,7 +112,7 @@ fn read(c: &HidColl) -> Option<Info> {
 
 /// A request restarts the mouse's sleep timer over (#954): while nobody has used the PC for this
 /// long, a receiver that has answered is not asked and its last level is shown dimmed.
-const USER_AWAY: Duration = Duration::from_secs(30);
+const USER_AWAY: Duration = Duration::from_secs(5 * 60);
 
 /// Time since the last keyboard or mouse input; zero when Windows doesn't say.
 fn idle() -> Duration {
