@@ -1647,6 +1647,38 @@ fn resize_mask(m: &Mask, w: i32, h: i32) -> Mask {
     Mask { w, h, a }
 }
 
+/// Area-averaged shrink: every source pixel hands the target pixel it falls in exactly the share
+/// of its alpha that overlaps it. `resize_mask` interpolates from four neighbours, which drops
+/// thin strokes when a large mask is reduced a lot — the baked mouse icon goes from 256 px wide
+/// to about thirty.
+fn shrink_mask(m: &Mask, w: i32, h: i32) -> Mask {
+    let (w, h) = (w.max(1), h.max(1));
+    if w >= m.w && h >= m.h {
+        return resize_mask(m, w, h);
+    }
+    let (kx, ky) = (m.w as f32 / w as f32, m.h as f32 / h as f32);
+    let mut a = vec![0u8; (w * h) as usize];
+    for y in 0..h {
+        let (top, bottom) = (y as f32 * ky, (y + 1) as f32 * ky);
+        for x in 0..w {
+            let (left, right) = (x as f32 * kx, (x + 1) as f32 * kx);
+            let (mut sum, mut area) = (0f32, 0f32);
+            for sy in top.floor() as i32..(bottom.ceil() as i32).min(m.h) {
+                let dy = (bottom.min(sy as f32 + 1.0) - top.max(sy as f32)).max(0.0);
+                for sx in left.floor() as i32..(right.ceil() as i32).min(m.w) {
+                    let dx = (right.min(sx as f32 + 1.0) - left.max(sx as f32)).max(0.0);
+                    sum += m.a[(sy * m.w + sx) as usize] as f32 * dx * dy;
+                    area += dx * dy;
+                }
+            }
+            if area > 0.0 {
+                a[(y * w + x) as usize] = (sum / area).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Mask { w, h, a }
+}
+
 /// A solid lightning bolt. The font glyph is only an outline and all but disappears at the size
 /// of a taskbar badge, so the shape is drawn from a polygon instead (3x3 subsamples per pixel).
 fn bolt_mask(size: i32) -> Mask {
@@ -1939,30 +1971,106 @@ fn device_icon(d: &DeviceStatus, font: HFONT, light: bool) -> Mask {
     Mask { w: b.w, h: g.h, a }
 }
 
-/// The mouse glyph a quarter turn clockwise, at its own proportions. Stretching it to the
-/// keyboard's width flattened its round ends into a pill that read as a battery or a switch; at its
-/// own proportions it stays a mouse, and the two icons still share a line because their ink is the
-/// same height (#1046).
+// The mouse icon as a picture rather than a glyph: the outline of `鼠标2.svg` — a body with a
+// split top shell and a wheel slot — turned a quarter clockwise so it lies on its side, and baked
+// at 256 px wide (#1047). The font's own mouse glyph, turned sideways, flattened into a pill or a
+// switch at taskbar size; this one keeps the split shell and the wheel, which is what still reads
+// as a mouse when the icon is twenty pixels tall.
+const MOUSE_SIDE_W: i32 = 256;
+const MOUSE_SIDE_H: i32 = 171;
+/// How much the shrunk coverage is pushed towards solid ink (see `mouse_icon`).
+const MOUSE_SIDE_INK_GAIN: f32 = 1.8;
+/// The master's alpha, run-length encoded row by row: two hex digits of value, then two of length.
+const MOUSE_SIDE_BITS: &str = concat!(
+    "003b08012b014e016e0183019701ab01be01c901d301dc01e601ea97e501c70186011501005310013e0169019601c201e901fe01ffa5f6017201004e01013c018f01d201ffae9f01",
+    "0401004917016201a801ea01ffb2af010c0100464601b101fa01ffb6c9010b0100422f018701de01ffbab6010a01003f2701b301ffbebe010501003c3801af01fd01ffc09b010101",
+    "00391301a701ffc48201003706017601f101ffc65b0100353101da01ffc8f301260100320c018201f501ffcae001170100301e01d101ffcd9901002f5b01f301ff1fe901c801b101",
+    "9d018e017f01710163016097bd01ff0ffb014701002c01018901ff1ce501a5016e0144011601009f0c01c801ff0ff1011501002a0901a601ff19d301900159012401010100a40e01",
+    "c801ff0f980100291101cc01ff17e8018801250100aa1c01ec01ff0efd01340100271401c901ff15f401a3014501030100ad3001ec01ff0eda010b0100251301d801ff14f6018901",
+    "160100b15601ff0f6f0100241301c701ff13f4019101200100b48c01ff0ee3010d0100220a01d101ff13bb01210100b60101c901ff0e8d0100210201a901ff12df01560100b93201",
+    "f901ff0df901240100208b01ff129f01060100bb7b01ff0e9401001f5d01ff11ed016001010100bc0401ca01ff0df3011b01001d2101f201ff10e4012a0100bf4601ff0e9901001c",
+    "1501da01ff10bc01140100c00101b101ff0df9012001001b9e01ff10b901080100c21601f501ff0d8401001a4b01fc01ff0fa501050100c49001ff0de301050100181701f101ff0f",
+    "af01040100c51f01fc01ff0d5c010018a001ff0fb201050100c79001ff0dd601030100163801fe01ff0ede010f0100c81101f601ff0d3f0100150d01db01ff0ee801220100ca9c01",
+    "ff0d940100157901ff0f560100cb3901ff0de701010100131001e901ff0e8e0100cc0101c901ff0d520100139101ff0ec80100ce4b01ff0dbc0100122901fb01ff0df901340100ce",
+    "0101dc01ff0cfd011d0100119801ff0e720100d08801ff0d680100101601f201ff0dc901020100d03301ff0db40100108e01ff0e440100d2d701ff0cf6010801000e1b01f701ff0d",
+    "a80100d37301ff0d5a01000e7701ff0df501150100d31201fb01ff0cb901000ed301ff0d8f0100d5be01ff0cfa011001000c4001ff0dfd011d0100d57701ff0d4a01000cbb01ff0d",
+    "970100d63101ff0d8701000b2101ff0df901160100d60101e301ff0cc401000b7301ff0da50100d88f01ff0cf6010901000ac501ff0d470100d83d01ff0d470100092101fd01ff0c",
+    "de01050100d80401ed01ff0c910100097b01ff0d6d0100dab501ff0cd90100080101d801ff0cf2010d0100da7d01ff0d160100072a01ff0dac0100db4601ff0d470100076e01ff0d",
+    "5d0100db1201fd01ff0c78010007ab01ff0cfd01120100dcd201ff0ca80100060101e601ff0cba0100dd9101ff0cd30100063001ff0d5e0100dd5001ff0cfa01050100057d01ff0c",
+    "f8010f0100dd1501ff0d37010005c301ff0cc60100dfe601ff0c6f0100040b01f901ff0c8b0100dfbe01ff0c9f0100043a01ff0d4f0100df9601ff0cd00100046b01ff0d170100df",
+    "6f01ff0cf901060100039601ff0cdc0100e04601ff0d24010003c101ff0c9b0100e02401ff0d43010003ec01ff0c580100e00601fd01ff0c610100021d01ff0d1f01009001011a01",
+    "203606010018db01ff0c7f0100024d01ff0ced01008f09017d01e301ff37f401a80122010016b101ff0c9c0100027c01ff0cc301008e2d01d301ff3bf001650100158801ff0cb501",
+    "0002aa01ff0c9b01008d1c01f301ff3e570100145f01ff0ccf010002d701ff0c7a01008da101ff3fde01060100133d01ff0ce80100010201fb01ff0c5701008c0801f601ff405401",
+    "00131f01ff0cfd0103011b01ff0d3601008c4501ff41990100130501fd01ff0c1b013601ff0d1901008c5501ff41b7010014e901ff0c35015101ff0cf9010301008c5501ff41bb01",
+    "0014d301ff0c4f016901ff0cda01008d5501ff41ba010014bd01ff0c67017d01ff0cb701008d5501ff41bb010014ac01ff0c7b019001ff0c9d01008d5501ff41bb0100149e01ff0c",
+    "8e01a401ff0c8301008d5501ff41bb0100148f01ff0ca101b601ff0c6a01008d5501ff41bb0100148101ff0cb301c301ff0c5301008d5501ff0cc70120278b01ff0cbb0100147301",
+    "ff0cc001d001ff0c4101008d5501ff0cbf0100277a01ff0cc10115147201ff0ccb01dd01ff0c3001006e33019c01db01fe01ff28bf0100277a01ff2ed701e901ff0c1e01006d5801",
+    "fb01ff2bbf0100277a01ff2ee301ef01ff0c1301006c5001fd01ff2cbf0100277a01ff2eea01f301ff0c0d01006b0201dd01ff2dbf0100277a01ff2ef001f801ff0c0801006b4f01",
+    "ff2ebf0100277a01ff2ef601fd01ff0c0201006b9801ff2ebf0100277a01ff2efc01ff0d0101006baf01ff2ec30100277e01ff2efe01fa01ff0c0701006b9c01ff2ebf0100277a01",
+    "ff2ef501f601ff0c0e01006b5501ff2ebf0100277a01ff2ef002ff0c1501006b0301e201ff2dbf0100277a01ff2eec01eb01ff0c1e01006c5701ff2dbf0100277a01ff2ee701e201",
+    "ff0c2d01006d5c01fb01ff2bbf0100277a01ff2ee001d601ff0c3c01006e36019e01e301fe01ff28bf0100277a01ff2ed501ca01ff0c4b01008d5501ff0cbf0100277a01ff0cb101",
+    "15147e01ff0cc901be01ff0c5e01008d5601ff0cc70120278b01ff0caa0100147f01ff0cbe01b001ff0c7601008d5801ff41aa0100148d01ff0cb0019e01ff0c8f01008d5901ff41",
+    "aa0100149a01ff0c9f018b01ff0ca801008d5a01ff41aa010014a801ff0c8b017801ff0cc501008d5b01ff41aa010014b601ff0c79016501ff0ce701008d5c01ff41aa010014c501",
+    "ff0c65014c01ff0cfe010901008c5d01ff41aa010014dc01ff0c4b013201ff0d2201008c5c01ff41a8010014f201ff0c31011801ff0d4101008c4501ff418f0100130d01ff0d1701",
+    "0201fa01ff0c6201008c0901f701ff40470100132a01ff0cfb0102010001d301ff0c8201008da301ff3fd501030100134801ff0ce4010002a501ff0ca501008d1f01f501ff3e4901",
+    "00146901ff0cca0100027801ff0ccd01008e3101d701ff3bea01570100159301ff0cb00100024a01ff0cf5010101008e0b018401e601ff37f1019c011a010016bc01ff0c96010002",
+    "1801ff0d2a01009001011b0120351f0104010018e601ff0c79010003e801ff0c660100e00c01ff0d5a010003be01ff0ca70100e02c01ff0d3c0100039501ff0ce90100e04e01ff0d",
+    "1c0100036801ff0d220100df7801ff0cf301020100033501ff0d5a0100dfa001ff0cc50100040901f701ff0c950100dfc901ff0c94010005be01ff0ccf0100dff201ff0c63010005",
+    "7701ff0cfb01180100dd2601ff0d2c0100052901ff0d6d0100dd6201ff0cf50101010006e301ff0cc80100dda301ff0ccd010007a801ff0d1c0100dce601ff0ca20100076a01ff0d",
+    "690100db2001ff0d720100072501ff0db70100db5601ff0d41010008d201ff0cf701130100da8e01ff0cfe01110100087401ff0d790100dac501ff0cd20100091a01fa01ff0ce601",
+    "080100d80e01f801ff0c8901000abe01ff0d4e0100d85901ff0d3e01000a6d01ff0dad0100d8af01ff0cf2010501000a1c01ff0dfc01210100d60a01f801ff0cbd01000cb401ff0d",
+    "a90100d64b01ff0d8101000c3a01ff0e2c0100d59001ff0d4201000dcf01ff0d9f0100d5d701ff0cf7010c01000d7401ff0dfb01210100d32f01ff0db001000e1801f501ff0db801",
+    "020100d29601ff0d5401000f8801ff0e540100d10801f301ff0cf4010601000f1201ef01ff0dd501070100d05201ff0db30100119201ff0e8a0100d0a701ff0d690100112201f701",
+    "ff0dfd01420100ce0e01f201ff0cfd011d0100128501ff0ed501020100cd7401ff0dbe0100130b01e201ff0ea101020100cb0901e501ff0d550100146e01ff0f6a0100cb5301ff0d",
+    "e801020100140901d301ff0ef101360100cab601ff0d920100162e01fd01ff0ef0011f0100c82801fe01ff0d3c0100179801ff0fcb01110100c7b201ff0dd101020100171201eb01",
+    "ff0fcf010e0100c53801ff0e540100194101fa01ff0fbf010f0100c4ac01ff0ddd010301001a9201ff10d601130100c23001fe01ff0d7d01001b1001ce01ff10d3012d0100c00701",
+    "d001ff0df5011a01001c1401e801ff10fa01490100bf6401ff0e8901001e4901fc01ff10f7017c01090100bc0f01e001ff0ded011201001f6301ff12c701180100bba101ff0e8a01",
+    "00218801ff12f0016e01040100b84901ff0ef7011f0100210201ac01ff13d301330100b60601dc01ff0e820100230401a801ff13fa01a501350100b30201a401ff0ede0109010024",
+    "0601ba01ff15b2012a0100b16601ff0f660100260701a801ff15fa01b8016101100100ad3601f001ff0ecb01070100270301a601ff17fa01a0013901010100a91c01ef01ff0efa01",
+    "2501002902018901ff19e101a0016a013701070100a41101c901ff0f8a01002c5d01fa01ff1bf301bd018b0158012a010401009e1001cf01ff0fe7010d01002d4401e301ff1ffc01",
+    "e001b4019b0188017a016d0162016097c901ff0ff9014001002f0d01c001ffcd8d01003108017801f101ffcad3010f0100332801d601ffc8ed011a01003506017101ea01ffc5fe01",
+    "500100380a019801ffc47701003b2b019c01f901ffc09401003e1a01a201fe01ffbdb501030100401e018001e201ffbab0010801004301014901b401fc01ffb6bd01070100471b01",
+    "6501aa01ed01ffb2a8010701004b020145019201d301ffae960102010050110148017d01ab01d201f601ffa6f2016c01005702011f01450164018201a001bc01d101e401f101fb01",
+    "ff99f901d20182010f01001e",
+);
+
+fn hex_nibble(b: u8) -> usize {
+    match b {
+        b'0'..=b'9' => (b - b'0') as usize,
+        b'a'..=b'f' => (b - b'a') as usize + 10,
+        _ => (b | 0x20).abs_diff(b'a') as usize + 10,
+    }
+}
+
+fn mouse_side_master() -> Mask {
+    let mut a = Vec::with_capacity((MOUSE_SIDE_W * MOUSE_SIDE_H) as usize);
+    for run in MOUSE_SIDE_BITS.as_bytes().chunks_exact(4) {
+        let value = ((hex_nibble(run[0]) << 4) | hex_nibble(run[1])) as u8;
+        let count = (hex_nibble(run[2]) << 4) | hex_nibble(run[3]);
+        a.extend(std::iter::repeat(value).take(count));
+    }
+    assert_eq!(a.len(), (MOUSE_SIDE_W * MOUSE_SIDE_H) as usize, "the baked mouse mask is whole");
+    Mask { w: MOUSE_SIDE_W, h: MOUSE_SIDE_H, a }
+}
+
+/// The mouse icon, shrunk from its baked master to stand exactly as tall as the keyboard glyph so
+/// the two share a line (#1046, #1047).
 fn mouse_icon(font: HFONT, light: bool) -> Mask {
     cached_mask((font.0 as isize, light, "mouse-on-its-side".into()), || {
-        let glyph = mask(&DeviceKind::Mouse.glyph().to_string(), font, light);
-        let (gx, gy, gw, gh) = ink_box(&glyph);
-        // A quarter turn: the glyph's rows become the turned picture's columns (its first row
-        // ends up on the right).
-        let (w, h) = (gh, gw);
-        let mut a = vec![0u8; (w * h) as usize];
-        for y in 0..gh {
-            for x in 0..gw {
-                a[(x * w + (gh - 1 - y)) as usize] = glyph.a[((gy + y) * glyph.w + gx + x) as usize];
-            }
-        }
-        let turned = Mask { w, h, a };
+        let master = mouse_side_master();
         let (_, _, _, kh) = ink_box(&mask(&DeviceKind::Keyboard.glyph().to_string(), font, light));
         if kh < 4 {
-            return turned;
+            return master;
         }
-        let (tw, th) = (turned.w, turned.h);
-        resize_mask(&turned, (tw * kh / th).max(1), kh)
+        let w = (MOUSE_SIDE_W as f32 * kh as f32 / MOUSE_SIDE_H as f32).round() as i32;
+        let mut m = shrink_mask(&master, w.max(1), kh);
+        // Its outline is thinner than the glyph's strokes once shrunk this far, and averaged
+        // coverage came out as a grey ghost beside the solid keyboard. Push the ink towards solid
+        // so the two icons weigh the same.
+        for a in m.a.iter_mut() {
+            *a = (*a as f32 * MOUSE_SIDE_INK_GAIN).round().clamp(0.0, 255.0) as u8;
+        }
+        m
     })
 }
 
@@ -13119,9 +13227,10 @@ mod tests {
     }
 
     #[test]
-    fn mouse_icon_lies_on_its_side_at_its_own_proportions() {
-        // Stretched to the keyboard's width the round ends flatten and it reads as a pill or a
-        // switch, so the turn keeps the glyph's own proportions and matches the keyboard in height.
+    fn the_mouse_icon_lies_on_its_side_at_its_baked_proportions() {
+        // The picture is baked lying on its side; it still has to stand exactly as tall as the
+        // keyboard and keep the master's proportions, or the two icons stop sharing a line.
+        let want = MOUSE_SIDE_W as f32 / MOUSE_SIDE_H as f32;
         for s in [1.0f32, 1.5, 2.25] {
             let f = Fonts::new(s, TEXT_SIZE_DEFAULT, true);
             let mouse = mouse_icon(f.icons, true);
@@ -13131,12 +13240,29 @@ mod tests {
             assert!(mw > mh, "scale {s}: it lies on its side: {mw}x{mh}");
             assert_eq!(mh, kh, "scale {s}: it stands as tall as the keyboard: {mh} vs {kh}");
             assert!(mw < kw, "scale {s}: and is not stretched to it: {mw} vs {kw}");
-            let glyph = mask(&DeviceKind::Mouse.glyph().to_string(), f.icons, true);
-            let (_, _, gw, gh) = ink_box(&glyph);
-            // Turned, the glyph's height becomes its width: the ink keeps the glyph's proportions.
-            let (was, now) = (gh as f32 / gw as f32, mw as f32 / mh as f32);
-            assert!((was - now).abs() < 0.12, "scale {s}: its proportions survive: {now} vs {was}");
+            let now = mw as f32 / mh as f32;
+            assert!((want - now).abs() < 0.12, "scale {s}: its proportions survive: {now} vs {want}");
         }
+    }
+
+    #[test]
+    fn the_baked_mouse_mask_unpacks_to_its_own_size() {
+        let m = mouse_side_master();
+        assert_eq!((m.w, m.h), (MOUSE_SIDE_W, MOUSE_SIDE_H));
+        assert_eq!(m.a.len(), (MOUSE_SIDE_W * MOUSE_SIDE_H) as usize);
+        // Ink over the whole frame: the picture was cropped to its outline, and shrinking it must
+        // not leave a transparent border to be trimmed off again.
+        assert_eq!(ink_box(&m), (0, 0, MOUSE_SIDE_W, MOUSE_SIDE_H));
+    }
+
+    #[test]
+    fn shrinking_keeps_the_alpha_it_averages() {
+        let m = Mask { w: 4, h: 4, a: vec![0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255].to_vec() };
+        let half = shrink_mask(&m, 2, 2);
+        assert_eq!((half.w, half.h), (2, 2));
+        assert_eq!(half.a, vec![0, 255, 0, 255], "a half-and-half column averages, it does not pick");
+        // Growing goes through the interpolating resize instead.
+        assert_eq!((shrink_mask(&m, 8, 8).w, shrink_mask(&m, 8, 8).h), (8, 8));
     }
 
 }
