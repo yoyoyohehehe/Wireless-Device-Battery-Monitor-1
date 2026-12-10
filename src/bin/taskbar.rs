@@ -3533,6 +3533,27 @@ impl App {
             x += pieces[k].m.w as f32;
         }
         let w = ((x + pad).round() as i32).max(1);
+        // The compact style centres its ink, not its cells. A text cell carries the font's leading
+        // above the glyphs, so centring the cells left every widget's ink low in its window — and
+        // the speed block, which draws each line's ink centred, only half as low as an icon over a
+        // level. Held apart like that the plated speed block looked off its neighbours' centre.
+        if compact {
+            let band = pieces.iter().zip(&ys).fold(None, |band: Option<(i32, i32)>, (p, &y)| {
+                let (_, iy, _, ih) = ink_box(&p.m);
+                let y0 = y.unwrap_or((h - p.m.h) / 2);
+                let (top, bottom) = (y0 + iy, y0 + iy + ih - 1);
+                Some(match band {
+                    Some((t, b)) => (t.min(top), b.max(bottom)),
+                    None => (top, bottom),
+                })
+            });
+            if let Some((top, bottom)) = band {
+                let shift = (h - (bottom - top + 1)) / 2 - top;
+                for (p, y) in pieces.iter().zip(ys.iter_mut()) {
+                    *y = Some(y.unwrap_or((h - p.m.h) / 2) + shift);
+                }
+            }
+        }
         let Some(v) = v else { return w };
         // Alpha 1 everywhere: fully transparent pixels of a layered window let clicks fall through.
         let mut cv = Canvas { w, h, px: vec![0x0100_0000; (w * h) as usize] };
@@ -13093,6 +13114,24 @@ mod tests {
             // DPI whole-pixel font sizes are coarse, so the step from 13 to 11 px overshoots more.
             let ratio = reading_w as f32 / icon_w as f32;
             assert!((0.95..=1.45).contains(&ratio), "scale {s}: {reading_w} vs {icon_w}");
+        }
+    }
+
+    #[test]
+    fn the_compact_style_centres_its_ink() {
+        // The speed block is the one widget with a plate behind it, so its ink and its box are
+        // seen against the icons and levels beside them: both have to sit on one centre line.
+        let kb = DeviceStatus { key: "kb".into(), kind: DeviceKind::Keyboard, name: "Keyboard".into(), percent: 86, ..Default::default() };
+        for s in [1.0, 1.5, 2.25] {
+            let (_, net) = widget(vec![network()], s);
+            let (_, dev) = widget(vec![kb.clone()], s);
+            let centre = |v: &View| {
+                let b = ink_bands(v);
+                (b[0].0 + b[b.len() - 1].1) as f32 / 2.0
+            };
+            let (half, n, d) = (net.size.cy as f32 / 2.0, centre(&net), centre(&dev));
+            assert!((n - d).abs() <= 1.5, "scale {s}: the two widgets share a centre line: {n} vs {d}");
+            assert!((n - half).abs() <= 1.5, "scale {s}: and it is the window's: {n} vs {half}");
         }
     }
 
