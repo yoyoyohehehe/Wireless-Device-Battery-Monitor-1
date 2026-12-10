@@ -3552,6 +3552,18 @@ impl App {
                 for (p, y) in pieces.iter().zip(ys.iter_mut()) {
                     *y = Some(y.unwrap_or((h - p.m.h) / 2) + shift);
                 }
+                // An icon a pixel higher than its level: a glyph block centred in its line keeps its
+                // top below the ascenders of the speed text beside it, and the deeper top margin
+                // read as if the two widgets sat on different lines (#1044).
+                for k in 0..pieces.len() {
+                    let first = pieces[k].dev.is_some() && (k == 0 || pieces[k - 1].dev != pieces[k].dev);
+                    let levels = pieces.get(k + 1).is_some_and(|q| q.dev == pieces[k].dev) && !pieces[k].whole;
+                    if first && levels {
+                        if let Some(y) = ys[k] {
+                            ys[k] = Some(y - px(1.0));
+                        }
+                    }
+                }
             }
         }
         let Some(v) = v else { return w };
@@ -13125,13 +13137,14 @@ mod tests {
         for s in [1.0, 1.5, 2.25] {
             let (_, net) = widget(vec![network()], s);
             let (_, dev) = widget(vec![kb.clone()], s);
-            let centre = |v: &View| {
-                let b = ink_bands(v);
-                (b[0].0 + b[b.len() - 1].1) as f32 / 2.0
-            };
-            let (half, n, d) = (net.size.cy as f32 / 2.0, centre(&net), centre(&dev));
+            let (nb, db) = (ink_bands(&net), ink_bands(&dev));
+            let centre = |b: &Vec<(i32, i32)>| (b[0].0 + b[b.len() - 1].1) as f32 / 2.0;
+            let (half, n, d) = (net.size.cy as f32 / 2.0, centre(&nb), centre(&db));
             assert!((n - d).abs() <= 1.5, "scale {s}: the two widgets share a centre line: {n} vs {d}");
             assert!((n - half).abs() <= 1.5, "scale {s}: and it is the window's: {n} vs {half}");
+            // The icons keep less air above them than the text does, so they are drawn a pixel
+            // higher: the eye takes the top of a full block for the line it starts on.
+            assert!((nb[0].0 - db[0].0).abs() as f32 <= 1.0 * s, "scale {s}: the two top lines start together: {:?} vs {:?}", nb[0], db[0]);
         }
     }
 
