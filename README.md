@@ -56,7 +56,7 @@ in <b>under 1 MB of RAM</b> and under half a second of CPU time a minute.
 Get **`BatteryHub-Taskbar-Setup-v2.9.exe`** from the [**latest release**](../../releases/latest), run it and click **Install**.
 
 - No administrator rights needed (per-user install).
-- Already installed? Use *Check for updates...* in the right-click menu, or run the new setup and click **Update**.
+- Already installed? Run the new setup and click **Update**.
 - It does not interfere with the original C++ BatteryHub if you have that installed too.
 - Windows may show a SmartScreen warning because the file is not code-signed: *More info* → *Run anyway*.
 
@@ -77,12 +77,12 @@ Not able to tip? Reporting a device, testing a new version or sharing BatteryHub
 
 If something breaks after an update, you can always go back to an older version:
 
-- **From v1.6 on:** right-click BatteryHub → *Install another version...* (or *Other versions...* in the setup window) lists every release from GitHub; pick one and click **Go back to ...**. It is downloaded and checked against its SHA-256 checksum like an update.
+- **From the setup:** *Other versions...* in the setup window lists every release from GitHub; pick one and click **Go back to ...**.
 - **By hand:** open [**Releases**](../../releases), download the setup of an earlier version (e.g. `BatteryHub-Taskbar-Setup-v1.5.exe`) and run it. It finds the newer version you have installed and offers to reinstall with its own (older) version.
 
 Your warning levels, device names, options and battery history are kept either way.
 
-*Check for updates* never offers an older version, so the downgrade stays in place until you update again. Versions before v1.1 do not have *Check for updates*; to come back later, run the newer setup.
+A newer version's setup only installs itself, so the downgrade stays in place until you run a newer setup again.
 
 **Please also report the problem** in [**Issues**](../../issues/new) so it can be fixed in the next version. It helps to include:
 
@@ -117,8 +117,7 @@ Your warning levels, device names, options and battery history are kept either w
 - **Not enough room:** the widget first switches to the narrower ring style; only when that does not fit either does it hide, and with no room on any taskbar the levels become notification-area icons.
 - **Different widgets per monitor:** with *Mirror other widgets* off, each monitor's widget has its own place, order, style, background, connection icons, CPU / GPU / RAM and shown devices.
 - **Position and background:** move the widget further from the clock or up / down (presets, or in 10 px steps), and an optional plate behind it for transparent taskbars.
-- **Start with Windows** and **automatic update check** switched on or off right from the menu.
-- **Check for updates** from the menu, with a SHA-256-verified download.
+- **Start with Windows** switched on or off right from the menu.
 - **22 languages** (English, বাংলা, Polski, Deutsch, Français, Español, Português (Brasil), Italiano, Nederlands, Čeština, Magyar, Svenska, Русский, Українська, Türkçe, 日本語, 한국어, 简体中文, 繁體中文, Tiếng Việt, Bahasa Indonesia, ไทย), following the Windows display language or chosen in the menu, and **your own**: *Language → Create your own language...* writes a file with every text to translate (see [Your own language](#translations-create-your-own-language)).
 - **Hide a device from the taskbar** (per device, from its menu): BatteryHub keeps monitoring it for battery alerts and history and lists it in the menu.
 - **Your order:** drag a device along the widget to another place (the others slide aside), or use *Move left / Move right* in its menu; every device keeps its place, and a device seen for the first time starts on the far left.
@@ -176,12 +175,8 @@ Left click does nothing (on purpose: the strip stays out of the way). **Right cl
 | *Settings* ▸ *Low-battery sound* ▸ | **Off** by default. Plays a sound once when a device drops to 20% and once at 10% (again only after it has risen above 25% / 15%); not while charging, not for CPU / GPU / RAM. Windows' own *low battery* sound, or an imported `.wav`; *Test sound* and *Reset to Windows default*. By [huantuoshen-prog](https://github.com/huantuoshen-prog), #1013 |
 | *Settings* ▸ *Language* ▸ | **Windows language (...)** (the default, with the language it resolves to in brackets: the Windows *display* language, or English when BatteryHub has no translation for it), or one of the languages listed. The region and format setting (date, number format) does not count: with an English Windows and Polish formats, BatteryHub is in English until you pick *Polski*. *Create your own language...* and *Open the languages folder*: see [Your own language](#translations-create-your-own-language) |
 | *Settings* ▸ *Automatically start with Windows* | Adds or removes BatteryHub's autostart entry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BatteryHub Taskbar`) |
-| *Settings* ▸ *Automatically check for updates* | **Off** by default. When on, BatteryHub checks GitHub once, about 2 s after it starts (not while it runs; if the network is not up yet it tries again every 15 s, up to 8 times); if there is a new version you get the same question as with *Check for updates...* |
-| *Settings* ▸ *Install updates silently* | **Off** by default; needs the automatic check. When the check finds a new version, BatteryHub downloads it, verifies its SHA-256 checksum and installs it in the background: no question, no setup window, no "Update finished" message. Settings and autostart are kept. |
-| *Help* ▸ *Check for updates...* | "No new updates", or "A new update is available: v1.1 → v1.x - update now?". *Yes* downloads the setup, checks it against the release's SHA-256 checksum and starts it; it updates and restarts BatteryHub, keeping your settings and autostart |
-| *Help* ▸ *Install another version...* | Opens the setup's list of all releases on GitHub, to go back to an older one (or install a newer one) |
 | *Help* ▸ *Request support for a device...* | Lists every device BatteryHub can see (HID, USB and Bluetooth; vendor-specific and audio devices first). Pick yours, check the name and type, add notes, and *Send* copies exactly what the window shows (name, type, your name (optional, the request is public), notes, vendor / product id, HID and USB interface summary, Windows build) and opens the device-requests forum on [BatteryHub's Discord](https://discord.gg/ST5YWwcCxb), where you make a new post for the device (its name as the title) and paste it; nothing is sent from the app. *Copy full report* copies the same plus the list of all devices. Also available as `batteryhub-taskbar.exe --report` |
-| *Help* ▸ | Also *Go to the GitHub page*, *Join the Discord server*, *BatteryHub is free and will stay free* (opens the page for a voluntary tip), and the latest five releases: each opens its release notes on GitHub |
+| *Help* ▸ | Also *Go to the GitHub page*, *Join the Discord server* and *BatteryHub is free and will stay free* (opens the page for a voluntary tip) |
 | *Exit* | Closes BatteryHub |
 
 The hover card and the menu follow the taskbar theme (dark or light); the *Request support* window follows the Windows app theme.
@@ -275,11 +270,10 @@ Since v2.0, on the same PC (a 12-thread processor):
 
 - v2.2 keeps *Memory* in Task Manager under 1 MB: a small thread looks every 10 ms and hands back to Windows whatever goes over 0.7 MB, from the first moment. The pages come back from Windows' standby list without touching the disk, which costs a little processor time. What the program has committed (4 MB) stays the same. For moments of a few milliseconds a read can still hold up to 2 MB.
 - With *Show CPU, GPU and RAM* on: the graphics load now comes from Windows' graphics kernel, as in Task Manager, instead of NVIDIA's `nvml.dll`, which took about 20 MB at start. Each graphics card is asked once, and only about the engines in use. Measured with those sensors on, two monitors: 1 of 95 once-a-second looks was over 1 MB, at 1.06 MB (before: 28 MB at start, then 2.4 MB median); at start the busiest second took about 1.5% of the processor instead of 5–7%, later about 1.2 s of CPU time a minute.
-- The release list of the *Help* menu and the automatic update check run in short-lived processes of their own, so the network libraries stay out of the widget.
 - The taskbar is checked far less after windows open and close: with a window opened and closed every 15 s, CPU time went from 1.06 s to 0.17 s a minute.
 - With *Show CPU, GPU and RAM* on a nearly full taskbar, the widget could redraw itself in a loop (the code v2.0 shipped had it): reproduced at 58 s of CPU a minute, 0.55 s after the fix.
 
-What keeps it small: the taskbar is looked at only when it can have changed, and in one call; settings are cached; Bluetooth LE is listened to only while reading; the device list is cached and rescanned only when it changes; only Bluetooth device nodes are enumerated; the Xbox input APIs and WinHTTP are loaded only when needed; the release list and the automatic update check run in processes that end right after; memory over 0.7 MB is handed back at once; Windows' segment heap.
+What keeps it small: the taskbar is looked at only when it can have changed, and in one call; settings are cached; Bluetooth LE is listened to only while reading; the device list is cached and rescanned only when it changes; only Bluetooth device nodes are enumerated; the Xbox input APIs are loaded when needed; memory over 0.7 MB is handed back at once; Windows' segment heap.
 
 **To be fair:** the original has brand colours and options this version doesn't have. Part of the difference is less code doing less work, not only the language.
 
@@ -760,7 +754,7 @@ This builds the program, then the setup with the program embedded (`installer/`,
 
 | Path | Contents |
 |---|---|
-| `src/` | Library: HID layer, device drivers, BLE watcher, settings, update check, UI and setup helpers |
+| `src/` | Library: HID layer, device drivers, BLE watcher, settings, UI and setup helpers |
 | `src/bin/taskbar.rs` | The taskbar program |
 | `src/bin/json.rs` | `batteryhub-json`: one-shot JSON output for scripts and other apps |
 | `installer/` | The setup (`src/setup.rs`) |

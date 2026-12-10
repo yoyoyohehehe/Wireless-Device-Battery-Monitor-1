@@ -29,7 +29,9 @@ pub mod sysmon;
 pub mod tray_probe;
 pub mod ui;
 pub mod window_results;
-pub mod update;
 pub mod util;
 
 pub use device::{DeviceKind, DeviceStatus, poll_all_devices};
+
+/// The GitHub repository this program comes from (owner/name): links to its pages and issues.
+pub const REPO: &str = "ferloom/Wireless-Device-Battery-Monitor";
