@@ -2462,14 +2462,16 @@ impl Fonts {
     /// Sizes the compact style's reading font so that "88%" is about as wide as a device's glyph:
     /// the reading sits under its icon there, and at the strip's own text size it was nearly twice
     /// as wide as the picture above it. Measured rather than guessed — the glyphs grow with the DPI
-    /// while a larger text size moves only the numbers.
+    /// while a larger text size moves only the numbers. It is never taken below the network block's
+    /// text size (0.8 of the strip's): that block sits on the same two lines, and a smaller reading
+    /// beside it looked shrunken.
     fn fit_level(&mut self) {
         let (_, _, gw, _) = ink_box(&mask(&DeviceKind::Keyboard.glyph().to_string(), self.icons, false));
         let (_, _, rw, _) = ink_box(&mask("88%", self.text, false));
         if gw < 4 || rw < 4 {
             return;
         }
-        let k = (gw as f32 / rw as f32).clamp(0.6, 1.0);
+        let k = (gw as f32 / rw as f32).clamp(0.85, 1.0);
         if k > 0.97 {
             return;
         }
@@ -13086,8 +13088,11 @@ mod tests {
             let (pieces, _) = widget(vec![kb.clone()], s);
             let icon_w = ink_box(&pieces[0].m).2;
             let reading_w = ink_box(&pieces[1].m).2;
-            assert!((reading_w - icon_w).abs() <= (2.0 * s).round() as i32, "scale {s}: {reading_w} vs {icon_w}");
-            assert!(reading_w <= icon_w + (2.0 * s).round() as i32, "scale {s}: it does not tower over the icon");
+            // Close to the icon's width — a little wider reads as one group, a lot wider towers
+            // over it and takes taskbar room. Never much narrower: that looked shrunken. At 100%
+            // DPI whole-pixel font sizes are coarse, so the step from 13 to 11 px overshoots more.
+            let ratio = reading_w as f32 / icon_w as f32;
+            assert!((0.95..=1.45).contains(&ratio), "scale {s}: {reading_w} vs {icon_w}");
         }
     }
 
