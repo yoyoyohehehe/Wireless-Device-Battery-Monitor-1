@@ -529,6 +529,40 @@ impl Tracked {
     }
 }
 
+/// A keyboard belongs left of a mouse, whichever of the two connected first: the pair then reads
+/// the same way on every start, and a keyboard that woke up late no longer appears behind the mouse
+/// (#1052). Only the devices the user has not given a place to are moved, so a place that was dragged
+/// or moved stays; and nothing else changes places, so the network speed and the sensors keep theirs.
+fn keyboards_before_mice(order: &mut [String], saved: &[String], kind: impl Fn(&str) -> Option<DeviceKind>) -> bool {
+    let unplaced = order.iter().position(|k| !saved.contains(k)).unwrap_or(order.len());
+    let tail = &mut order[unplaced..];
+    let is = |k: &String, want: DeviceKind| kind(k) == Some(want);
+    let Some(first_mouse) = tail.iter().position(|k| is(k, DeviceKind::Mouse)) else { return false };
+    if !tail[first_mouse..].iter().any(|k| is(k, DeviceKind::Keyboard)) {
+        return false; // already on the left, or there is no keyboard at all
+    }
+    let mut keyboards = Vec::new();
+    let mut rest = Vec::new();
+    for (i, k) in tail.iter().enumerate() {
+        if i > first_mouse && is(k, DeviceKind::Keyboard) {
+            keyboards.push(k.clone());
+        } else {
+            rest.push(k.clone());
+        }
+    }
+    // In front of the first mouse: the devices before it keep their places, the ones after it move
+    // along by as many keyboards as went in.
+    if keyboards.is_empty() {
+        return false;
+    }
+    rest.splice(first_mouse..first_mouse, keyboards);
+    let changed = rest[..] != tail[..];
+    for (slot, k) in tail.iter_mut().zip(rest) {
+        *slot = k;
+    }
+    changed
+}
+
 /// Ring power states, in the order the bolt colour moves through them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RingPower {
@@ -2578,6 +2612,14 @@ impl Drop for Fonts {
 }
 
 impl App {
+    /// Puts the keyboards left of the mice among the devices without a saved place (see
+    /// `keyboards_before_mice`). Returns whether the strip order changed.
+    fn place_keyboards(&mut self) -> bool {
+        let devices = &self.devices;
+        let saved = &self.saved_order;
+        keyboards_before_mice(&mut self.order, saved, |k| devices.get(k).map(|t| t.status.kind))
+    }
+
     /// Creates the fonts for the current DPI scale when there are none yet or the scale changed.
     fn ensure_fonts(&mut self) {
         let s = self.scale();
@@ -7349,6 +7391,9 @@ impl App {
             self.devices.insert(s.key.clone(), Tracked { status: s, seen: now, reported });
         }
         self.order.retain(|k| self.devices.contains_key(k));
+        if self.place_keyboards() {
+            self.reordered = true;
+        }
         self.vibrations.retain_live(|key| {
             let s = &self.devices.get(key)?.status;
             if s.connected && !s.asleep { s.vibration_product() } else { None }
@@ -7727,6 +7772,7 @@ impl App {
             self.devices.insert(key, Tracked { status: s, seen: Instant::now(), reported });
         }
         settings::apply_order(&mut self.order, &self.saved_order);
+        self.place_keyboards();
     }
 
     /// Fresh readings for open dashboards (they show the live level and state).
@@ -12783,6 +12829,80 @@ mod tests {
         assert!(!retain_asleep_on_disconnect(None, false, 10, 0, false, false));
         assert!(!retain_asleep_on_disconnect(None, false, 10, 24, true, false));
         assert!(!retain_asleep_on_disconnect(None, false, 10, 24, false, true));
+    }
+
+    #[test]
+    fn a_keyboard_goes_left_of_a_mouse_however_they_connected() {
+        let kind = |k: &str| match k {
+            "kb" | "kb2" => Some(DeviceKind::Keyboard),
+            "m" => Some(DeviceKind::Mouse),
+            "net" => Some(DeviceKind::Network),
+            _ => None,
+        };
+        let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let none: Vec<String> = Vec::new();
+
+        // The mouse connected first: the keyboard moves in front of it.
+        let mut order = v(&["m", "kb"]);
+        assert!(keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["kb", "m"]));
+
+        // Already on the left: nothing to do, and nothing is reported as changed.
+        let mut order = v(&["kb", "m"]);
+        assert!(!keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["kb", "m"]));
+
+        // The network speed sits left of the pair and keeps that place; the mouse stays where it
+        // was, right of the network speed.
+        let mut order = v(&["net", "m", "kb"]);
+        assert!(keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["net", "kb", "m"]));
+
+        // A mouse and a keyboard with a sensor in between: the sensor keeps its place too.
+        let mut order = v(&["net", "kb", "m"]);
+        assert!(!keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["net", "kb", "m"]));
+
+        // Two keyboards: both stand in front of the mouse, in the order they came in.
+        let mut order = v(&["m", "kb", "kb2"]);
+        assert!(keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["kb", "kb2", "m"]));
+
+        // A place the user gave is respected: both are saved, so neither is moved.
+        let mut order = v(&["m", "kb"]);
+        assert!(!keyboards_before_mice(&mut order, &v(&["m", "kb"]), kind));
+        assert_eq!(order, v(&["m", "kb"]));
+
+        // Only one kind of device: nothing changes.
+        let mut order = v(&["m", "net"]);
+        assert!(!keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["m", "net"]));
+        let mut order = v(&["kb"]);
+        assert!(!keyboards_before_mice(&mut order, &none, kind));
+        assert_eq!(order, v(&["kb"]));
+    }
+
+    #[test]
+    fn the_strip_moves_a_late_keyboard_in_front_of_the_mouse() {
+        // What the taskbar did before #1052: the mouse connected first, so it stood on the left and
+        // the keyboard that woke up later stood behind it.
+        let mut app = App::default();
+        let add = |app: &mut App, key: &str, kind: DeviceKind| {
+            app.devices.insert(key.to_string(), Tracked {
+                status: DeviceStatus { key: key.to_string(), kind, connected: true, ..Default::default() },
+                seen: Instant::now(),
+                reported: String::new(),
+            });
+            app.order.push(key.to_string());
+        };
+        add(&mut app, "sys:net", DeviceKind::Network);
+        add(&mut app, "compx:373b:11d9", DeviceKind::Mouse);
+        add(&mut app, "aula:3554:FA09", DeviceKind::Keyboard);
+        assert!(app.place_keyboards());
+        assert_eq!(app.order, ["sys:net", "aula:3554:FA09", "compx:373b:11d9"]);
+        // Idempotent: the next read of the same devices leaves them alone.
+        assert!(!app.place_keyboards());
+        assert_eq!(app.order, ["sys:net", "aula:3554:FA09", "compx:373b:11d9"]);
     }
 
     /// One widget (the app draws one device per widget) in the compact style at `scale`.
